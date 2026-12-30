@@ -1,0 +1,197 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Grand Saboteur</title>
+<meta name="claude:search" content="Grand Saboteur is a glassy chat hub with rooms, polls and customizable profiles. People sign up, post in channels, vote, and change colors, backgrounds, avatars and banners. It has animated waves behind frosted panels.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<style>
+:root{--a:#39ff88;--blur:16px;--glass:.55;--fs:15px;--font:system-ui,sans-serif;box-sizing:border-box;color-scheme:dark;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box}html,body{height:100%;margin:0}
+body{background:#000;color:#eafff3;font:var(--fs)/1.45 var(--font)}
+#bg,#wall{position:fixed;inset:0;width:100%;height:100%;z-index:-1;pointer-events:none}
+#wall{background:center/cover;opacity:.35;z-index:-2}body{isolation:isolate}
+.g{background:linear-gradient(145deg,rgba(255,255,255,.09),rgba(10,25,18,var(--glass)));backdrop-filter:blur(var(--blur));border:1px solid rgba(255,255,255,.16);border-radius:18px;box-shadow:inset 0 1px rgba(255,255,255,.25),0 12px 40px #0008}
+input,textarea,select,button{font:inherit;color:inherit;background:#0009;border:1px solid #fff3;border-radius:10px;padding:8px 10px;min-width:0}
+button{cursor:pointer}button.p{background:var(--a);color:#000;font-weight:700;border:0}
+:focus-visible{outline:2px solid var(--a)}[hidden]{display:none!important}
+#auth{max-width:340px;margin:auto;padding:24px;display:grid;gap:10px;color:#39ff88;position:relative;top:8%}
+#auth input{color:#39ff88;border-color:#39ff8866}#auth h1{margin:0;font-size:2rem;letter-spacing:-.03em}#auth .p{background:#39ff88}
+#app{display:grid;grid-template-columns:170px 1fr;gap:10px;padding:10px;height:100%}
+nav,main{padding:10px;min-height:0}nav{display:flex;flex-direction:column;gap:4px;overflow:auto}
+nav button{text-align:left;background:none;border:0}nav button.on{background:#fff2;color:var(--a)}
+main{display:flex;flex-direction:column;gap:8px}h2{margin:0;color:var(--a)}
+#feed{flex:1;overflow:auto;min-height:0}
+.m{display:flex;gap:10px;padding:7px 0}.compact .m{padding:2px 0}
+.av{width:38px;height:38px;border-radius:50%;background:#fff2 center/cover;flex:none;border:0;padding:0}
+.m b{cursor:pointer}.m small{opacity:.6;margin-left:6px}.m p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.row{display:flex;gap:6px}.row>input{flex:1}
+.poll{padding:12px;margin:8px 0}.poll button{display:block;width:100%;text-align:left;margin-top:6px}
+dialog{color:inherit;width:min(420px,94vw);padding:16px;background:#07140e}dialog label{display:grid;gap:4px;margin:8px 0}
+.ban{height:100px;border-radius:12px;background:#fff1 center/cover}
+@media(max-width:600px){#app{grid-template-columns:1fr;grid-template-rows:auto 1fr}nav{flex-direction:row}nav button{white-space:nowrap}}
+.g{position:relative;overflow:auto}
+#auth.g::before,nav.g::before{content:"";position:absolute;inset:0 0 60% 0;background:linear-gradient(#ffffff1f,#fff0);pointer-events:none;border-radius:18px 18px 50% 50%}
+button.p{background-image:linear-gradient(#fff9,#fff0 55%);box-shadow:0 0 18px color-mix(in srgb,var(--a) 45%,transparent)}
+</style>
+<div id="wall"></div><canvas id="bg"></canvas>
+
+<section id="auth" class="g">
+<h1>Grand Saboteur</h1>
+<div id="status">Connecting…</div>
+<input id="name" placeholder="Name" maxlength="40">
+<input id="uname" placeholder="Username" maxlength="20" autocomplete="off">
+<input id="email" type="email" placeholder="Email (optional)">
+<input id="pass" type="password" placeholder="Password (8+ characters)" autocomplete="new-password">
+<button class="p" id="go" disabled>Sign up</button>
+<button id="swap" disabled>I have an account</button>
+<button id="guest" disabled>Continue as guest</button>
+</section>
+
+<div id="app" hidden>
+<nav class="g" id="nav"></nav>
+<main class="g">
+<h2 id="title"></h2>
+<div id="feed"></div>
+<form class="row" id="send"><input id="text" maxlength="1000" autocomplete="off" aria-label="Message"><button class="p">Send</button></form>
+<button class="p" id="newpoll" hidden>Make a poll</button>
+</main>
+</div>
+<dialog id="dlg" class="g"></dialog>
+
+<script>
+const $=i=>document.getElementById(i);
+const el=(t,p={},...k)=>{const e=Object.assign(document.createElement(t),p);e.append(...k);return e};
+const rooms=['general','memes','links','shitpost','debates','polls'];
+let db,uid,room='general',login=false,msgs=[],polls=[],votes={},profiles={};
+let look={a:'#39ff88',bg:'waves',blur:16,glass:.55,fs:15,font:'system-ui,sans-serif',compact:false,wall:''};
+const img=s=>typeof s==='string'&&/^data:image\/jpeg;base64,[\w+\/=]+$/.test(s)?`url("${s}")`:'';
+const say=t=>$('status').textContent=t;
+const fail=()=>alertBox('That didn’t save. You may not have permission to post, or the connection dropped.');
+function alertBox(t){const d=$('dlg');d.replaceChildren(el('p',{textContent:t}),el('button',{textContent:'OK',onclick:()=>d.close()}));d.open||d.showModal()}
+async function hash(s){const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s));return[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('')}
+
+let isAdmin=false,isGuest=false,tok=null,state={},ver=-1;const subs=[];
+try{tok=localStorage.getItem('gs')}catch{}
+async function api(body){
+ const r=await fetch('/api/db',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...body,token:tok})});
+ const j=await r.json();
+ if(r.status===401){logout()}
+ if(!r.ok)throw new Error(j.error);return j;
+}
+function logout(){try{localStorage.removeItem('gs')}catch{}location.reload()}
+const notify=()=>subs.forEach(f=>f());
+async function sync(){const j=await api({op:'sync',v:ver});ver=j.v;uid=j.uid;isGuest=j.g;isAdmin=j.admin;if(j.docs){state=j.docs;notify()}return j}
+function store(){
+ return{
+  doc(path){return{
+   async get(){return{exists:path in state,data:()=>state[path]}},
+   async set(data){await api({op:'set',path,data});state[path]={ts:Date.now(),...data};notify()},
+   async delete(){await api({op:'delete',path});delete state[path];notify()}}},
+  collection(coll){let order,max=1000;const c={
+   orderBy(f){order=f;return c},limit(n){max=n;return c},
+   onSnapshot(cb){const run=()=>{let d=Object.entries(state).filter(([k])=>k.startsWith(coll+'/')).map(([k,v])=>({id:k.slice(coll.length+1),data:()=>v}));
+     if(order)d.sort((a,z)=>z.data()[order]-a.data()[order]);cb({docs:d.slice(0,max)})};subs.push(run);run()}};return c}
+ };
+}
+function mode(){say(login?'Log in':'Create your account');$('name').hidden=login;$('go').textContent=login?'Log in':'Sign up';$('swap').textContent=login?'Create an account':'I have an account'}
+$('swap').onclick=()=>{login=!login;mode()};
+async function enter(name){
+ const j=await sync();db=store();
+ const ref=db.doc('profiles/'+uid);
+ if(!(await ref.get()).exists)await ref.set({name:name||j.u,u:j.u,pro:'',status:'',bio:'',pfp:'',banner:''});
+ await start();
+ (async function loop(){await new Promise(r=>setTimeout(r,5000));if(!document.hidden)await sync().catch(()=>{});loop()})();
+}
+async function join(body,name){tok=(await api(body)).token;try{localStorage.setItem('gs',tok)}catch{}await enter(name)}
+$('guest').onclick=()=>join({op:'guest'}).catch(e=>say(e.message));
+$('go').onclick=()=>{
+ const name=$('name').value.trim(),u=$('uname').value.trim(),email=$('email').value.trim(),pass=$('pass').value;
+ if(!u||!pass||(!login&&!name))return say('Fill in every required box.');
+ join({op:login?'login':'signup',u,email,pass},name).catch(e=>say(e.message));
+};
+mode();$('go').disabled=$('swap').disabled=$('guest').disabled=false;
+if(tok)enter().catch(e=>say(e.message));
+
+async function start(){
+ const s=await db.doc(`data/users/${uid}/look`).get();if(s.exists)Object.assign(look,s.data());apply();
+ $('auth').hidden=true;$('app').hidden=false;$('pass').value='';
+ db.collection('profiles').onSnapshot(q=>{profiles={};q.docs.forEach(d=>profiles[d.ref?.id??d.id]=d.data());draw()});
+ db.collection('messages').orderBy('ts','desc').limit(300).onSnapshot(q=>{msgs=q.docs.map(d=>({id:d.ref?.id??d.id,...d.data()})).reverse();draw()});
+ db.collection('polls').orderBy('ts','desc').limit(50).onSnapshot(q=>{polls=q.docs.map(d=>({id:d.ref?.id??d.id,...d.data()}));draw()});
+ db.collection('votes').onSnapshot(q=>{votes={};q.docs.forEach(d=>votes[d.ref?.id??d.id]=d.data());draw()});
+ nav();
+}
+function sure(){return new Promise(ok=>{const d=$('dlg'),end=v=>{d.close();ok(v)};d.replaceChildren(el('p',{textContent:'Logging out deletes your way back into this guest account.'}),el('button',{textContent:'Log out',onclick:()=>end(true)}),el('button',{textContent:'Stay',onclick:()=>end(false)}));d.showModal()})}
+function nav(){
+ $('nav').replaceChildren(...rooms.map(r=>el('button',{textContent:'#'+r,className:r===room?'on':'',onclick:()=>{room=r;nav()}})),
+ el('button',{textContent:'My profile',onclick:editProfile}),el('button',{textContent:'Customize',onclick:customize}),el('button',{textContent:'Log out',onclick:async()=>{if(isGuest&&!await sure())return;logout()}}));
+ $('title').textContent='#'+room;$('send').hidden=room==='polls';$('newpoll').hidden=room!=='polls';$('text').placeholder='Message #'+room;draw(true);
+}
+function avatar(id){const a=el('button',{className:'av',ariaLabel:'View profile',onclick:()=>view(id)});a.style.backgroundImage=img(profiles[id]?.pfp);return a}
+function draw(jump){
+ const f=$('feed'),low=jump||f.scrollHeight-f.scrollTop-f.clientHeight<80;
+ if(room==='polls'){
+  f.replaceChildren(...polls.map(p=>{
+   const all=Object.values(votes).map(v=>v[p.id]).filter(x=>x!=null);
+   return el('div',{className:'poll g'},el('b',{textContent:p.q}),el('div',{textContent:`by ${profiles[p.by]?.name||'someone'}, ${all.length} votes`}),
+    ...(p.opts||[]).map((o,i)=>{const n=all.filter(x=>x===i).length,pc=all.length?Math.round(n/all.length*100):0;
+     const b=el('button',{textContent:`${votes[uid]?.[p.id]===i?'✓ ':''}${o}  ${pc}%`,onclick:()=>db.doc(`votes/${uid}`).set({...votes[uid],[p.id]:i}).catch(fail)});
+     b.style.background=`linear-gradient(90deg,color-mix(in srgb,var(--a) 30%,transparent) ${pc}%,#0008 ${pc}%)`;return b}))}));
+ }else{
+  f.replaceChildren(...msgs.filter(m=>m.room===room).map(m=>{
+   const p=profiles[m.by]||{};
+   const head=el('div',{},el('b',{textContent:p.name||'Someone',onclick:()=>view(m.by)}),el('small',{textContent:[p.pro,p.status,new Date(m.ts).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})].filter(Boolean).join(' | ')}));
+   if(m.by===uid||isAdmin)head.append(el('button',{textContent:'Delete',onclick:()=>db.doc('messages/'+m.id).delete().catch(fail),style:'margin-left:8px;padding:0 6px;font-size:.75em'}));
+   return el('div',{className:'m'},avatar(m.by),el('div',{},head,el('p',{textContent:m.t})))}));
+ }
+ if(!f.children.length)f.append(el('p',{textContent:room==='polls'?'No polls yet. Make the first one.':'Quiet in here. Say something.'}));
+ if(low)f.scrollTop=room==='polls'?0:f.scrollHeight;
+}
+$('send').onsubmit=async e=>{e.preventDefault();const t=$('text').value.trim();if(!t)return;$('text').value='';
+ try{await db.doc('messages/'+crypto.randomUUID()).set({room,t,by:uid,ts:Date.now()})}catch{$('text').value=t;fail()}};
+
+function field(label,value,tag='input',props={}){const i=el(tag,{...props});i.value=value;return[el('label',{},label,i),i]}
+function modal(title,rows,save){
+ const d=$('dlg');d.replaceChildren(el('h2',{textContent:title}),...rows,el('div',{className:'row'},
+  ...(save?[el('button',{className:'p',textContent:'Save',onclick:async()=>{try{if(await save()!==false)d.close()}catch{fail()}}})]:[]),
+  el('button',{textContent:'Close',onclick:()=>d.close()})));d.showModal();
+}
+$('newpoll').onclick=()=>{
+ const [a,q]=field('Question','','input',{maxLength:150}),[b,o]=field('Choices, one per line (2 to 6)','','textarea',{rows:5});
+ modal('Make a poll',[a,b],async()=>{const opts=o.value.split('\n').map(x=>x.trim().slice(0,80)).filter(Boolean).slice(0,6);
+  if(!q.value.trim()||opts.length<2){q.placeholder='Add a question and 2 choices';return false}
+  await db.doc('polls/'+crypto.randomUUID()).set({q:q.value.trim(),opts,by:uid,ts:Date.now()})});
+};
+function shrink(file,w,h){return new Promise((ok,no)=>{const i=new Image(),u=URL.createObjectURL(file);i.onload=()=>{const c=el('canvas',{width:w,height:h}),s=Math.max(w/i.width,h/i.height);c.getContext('2d').drawImage(i,(w-i.width*s)/2,(h-i.height*s)/2,i.width*s,i.height*s);URL.revokeObjectURL(u);ok(c.toDataURL('image/jpeg',.65))};i.onerror=no;i.src=u})}
+function picker(label,w,h,set){const i=el('input',{type:'file',accept:'image/*',onchange:async()=>{if(i.files[0])try{set(await shrink(i.files[0],w,h))}catch{alertBox('That image couldn’t be read. Try a JPG or PNG.')}}});return el('label',{},label,i)}
+function editProfile(){
+ const p={...profiles[uid]},f=[['name','Display name',40],['pro','Pronouns',30],['status','Status',60],['bio','About me',300]].map(([k,l,m])=>[k,...field(l,p[k]||'',k==='bio'?'textarea':'input',{maxLength:m})]);
+ modal('My profile',[...f.map(x=>x[1]),picker('Profile picture',128,128,v=>p.pfp=v),picker('Banner',600,200,v=>p.banner=v)],async()=>{f.forEach(([k,,i])=>p[k]=i.value.trim());await db.doc(`profiles/${uid}`).set(p)});
+}
+function view(id){
+ const p=profiles[id]||{},ban=el('div',{className:'ban'}),a=el('div',{className:'av'});ban.style.backgroundImage=img(p.banner);a.style.backgroundImage=img(p.pfp);
+ modal(p.name||'Someone',[ban,a,...[p.u&&'@'+p.u,p.pro,p.status,p.bio].filter(Boolean).map(t=>el('p',{textContent:t}))]);
+}
+function customize(){
+ const n={...look},range=(l,k,min,max,step)=>{const[a,i]=field(l,n[k],'input',{type:'range',min,max,step});i.value=n[k];i.oninput=()=>n[k]=+i.value;return a};
+ const pick=(l,k,o)=>{const s=el('select',{},...o.map(([v,t])=>el('option',{value:v,textContent:t})));s.value=n[k];s.onchange=()=>n[k]=s.value;return el('label',{},l,s)};
+ const[c,ci]=field('Accent color',n.a,'input',{type:'color'});ci.oninput=()=>n.a=ci.value;
+ const comp=el('input',{type:'checkbox',checked:n.compact,onchange:()=>n.compact=comp.checked});
+ modal('Customize',[c,pick('Background','bg',[['waves','Waves'],['dots','Drifting particles'],['off','Off (fastest)']]),
+  pick('Font','font',[['system-ui,sans-serif','Clean'],['Georgia,serif','Serif'],['ui-monospace,monospace','Terminal']]),
+  range('Glass blur','blur',0,30,1),range('Panel darkness','glass',.2,.95,.05),range('Text size','fs',12,20,1),
+  el('label',{},'Compact messages',comp),picker('Wallpaper',1000,700,v=>n.wall=v),el('button',{textContent:'Remove wallpaper',onclick:()=>n.wall=''})],
+  async()=>{look=n;apply();await db.doc(`data/users/${uid}/look`).set(look)});
+}
+function apply(){const s=document.documentElement.style;s.setProperty('--a',look.a);s.setProperty('--blur',look.blur+'px');s.setProperty('--glass',look.glass);s.setProperty('--fs',look.fs+'px');s.setProperty('--font',look.font);$('wall').style.backgroundImage=img(look.wall);document.body.classList.toggle('compact',look.compact)}
+
+const cv=$('bg'),cx=cv.getContext('2d'),still=matchMedia('(prefers-reduced-motion:reduce)').matches;let last=0;
+function paint(t){
+ if(!still)requestAnimationFrame(paint);
+ if(t-last<33&&!still)return;last=t;
+ const w=cv.width=innerWidth,h=cv.height=innerHeight;if(look.bg==='off')return;
+ cx.fillStyle=cx.strokeStyle=look.a;
+ if(look.bg==='dots')for(let i=0;i<70;i++){cx.globalAlpha=.4;cx.beginPath();cx.arc((i*137+t*.01*(1+i%3))%w,(i*89+Math.sin(t/2000+i)*30+h)%h,1+i%3,0,7);cx.fill()}
+ else for(let k=0;k<4;k++){cx.globalAlpha=.09;cx.beginPath();cx.moveTo(0,h);for(let x=0;x<=w+20;x+=20)cx.lineTo(x,h*(.55+k*.1)+Math.sin(x/(180+k*40)+t/(1400+k*500)+k*2)*(50-k*7));cx.lineTo(w,h);cx.fill()}
+}
+requestAnimationFrame(paint);
+</script>
